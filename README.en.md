@@ -59,3 +59,7 @@ The tests need no internet and no key: the web is simulated and the model follow
 - Pages that depend on JavaScript are not rendered.
 - Addresses are checked before the connection is made. In production, also block the internal network at the firewall to cover DNS rebinding attacks.
 - The conversation memory is lost when the program closes.
+
+## License
+
+[MIT](LICENSE): you may use, modify and distribute the code as long as you keep the copyright notice.

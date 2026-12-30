@@ -61,3 +61,7 @@ Os testes rodam sem internet e sem chave: a web é simulada e o modelo segue um 
 - Páginas que dependem de JavaScript não são renderizadas.
 - A validação de endereço acontece antes da conexão. Em produção, bloqueie também a rede interna no firewall, para cobrir ataques de DNS rebinding.
 - A memória da conversa some quando o programa fecha.
+
+## Licença
+
+[MIT](LICENSE): você pode usar, modificar e distribuir o código, desde que mantenha o aviso de autoria.
