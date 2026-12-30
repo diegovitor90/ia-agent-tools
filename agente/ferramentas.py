@@ -1,0 +1,254 @@
+"""Ferramentas que o agente pode chamar. Nenhuma delas exige chave de API."""
+
+import ast
+import functools
+import ipaddress
+import operator
+import re
+import socket
+from collections.abc import Callable
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+from bs4 import BeautifulSoup
+from langchain_core.tools import BaseTool, tool
+
+LIMITE_BYTES = 2_000_000
+LIMITE_TEXTO = 6_000
+LIMITE_REDIRECIONAMENTOS = 5
+CABECALHOS = {"User-Agent": "agente-ia-ferramentas/1.0 (projeto de estudo)"}
+
+
+class ErroFerramenta(Exception):
+    """Falha esperada, devolvida ao modelo para que ele tente outro caminho."""
+
+
+def _segura(funcao: Callable[..., str]) -> Callable[..., str]:
+    """Transforma falhas esperadas em texto, para o agente continuar rodando."""
+
+    @functools.wraps(funcao)
+    def interna(*args, **kwargs) -> str:
+        try:
+            return funcao(*args, **kwargs)
+        except ErroFerramenta as erro:
+            return f"ERRO: {erro}"
+        except httpx.HTTPStatusError as erro:
+            return f"ERRO: o serviço respondeu com status {erro.response.status_code}."
+        except httpx.HTTPError as erro:
+            return f"ERRO: falha de rede ({type(erro).__name__})."
+
+    return interna
+
+
+# --- Calculadora -----------------------------------------------------------
+
+_OPERACOES = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Mult: operator.mul,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+}
+
+
+def avaliar_expressao(expressao: str) -> float:
+    """Avalia aritmética percorrendo a árvore sintática, sem usar eval()."""
+    if len(expressao) > 200:
+        raise ErroFerramenta("expressão longa demais.")
+
+    def visitar(no: ast.AST) -> float:
+        if isinstance(no, ast.Constant) and type(no.value) in (int, float):
+            return no.value
+        if isinstance(no, ast.BinOp) and type(no.op) in _OPERACOES:
+            esquerda, direita = visitar(no.left), visitar(no.right)
+            if isinstance(no.op, ast.Pow) and (abs(direita) > 100 or abs(esquerda) > 1e6):
+                raise ErroFerramenta("potência grande demais.")
+            return _OPERACOES[type(no.op)](esquerda, direita)
+        if isinstance(no, ast.UnaryOp) and type(no.op) in _OPERACOES:
+            return _OPERACOES[type(no.op)](visitar(no.operand))
+        raise ErroFerramenta("use apenas números e os operadores + - * / // % **.")
+
+    try:
+        resultado = visitar(ast.parse(expressao.strip(), mode="eval").body)
+    except (SyntaxError, ValueError, RecursionError) as erro:
+        raise ErroFerramenta("expressão inválida.") from erro
+    except ZeroDivisionError as erro:
+        raise ErroFerramenta("divisão por zero.") from erro
+    except OverflowError as erro:
+        raise ErroFerramenta("resultado grande demais.") from erro
+    if isinstance(resultado, complex):
+        raise ErroFerramenta("o resultado não é um número real.")
+    return resultado
+
+
+# --- Navegação -------------------------------------------------------------
+
+
+def validar_url(url: str) -> None:
+    """Bloqueia endereços internos, para o agente não alcançar a rede local (SSRF)."""
+    partes = urlsplit(url)
+    if partes.scheme not in ("http", "https") or not partes.hostname:
+        raise ErroFerramenta("só abro endereços http:// ou https://.")
+    try:
+        enderecos = socket.getaddrinfo(partes.hostname, None)
+    except (socket.gaierror, UnicodeError) as erro:
+        raise ErroFerramenta("domínio não encontrado.") from erro
+    for *_, destino in enderecos:
+        if not ipaddress.ip_address(destino[0].split("%")[0]).is_global:
+            raise ErroFerramenta("endereço de rede interna bloqueado.")
+
+
+def _baixar(cliente: httpx.Client, url: str, validar: Callable[[str], None]) -> tuple[str, str]:
+    """Baixa uma página validando cada redirecionamento e limitando o tamanho."""
+    for _ in range(LIMITE_REDIRECIONAMENTOS):
+        validar(url)
+        with cliente.stream("GET", url, headers=CABECALHOS, follow_redirects=False) as resposta:
+            if resposta.has_redirect_location:
+                url = urljoin(url, resposta.headers["location"])
+                continue
+            resposta.raise_for_status()
+            tipo = resposta.headers.get("content-type", "")
+            if "html" not in tipo and "text/" not in tipo:
+                raise ErroFerramenta(f"tipo de conteúdo não suportado ({tipo or 'desconhecido'}).")
+            corpo = bytearray()
+            for parte in resposta.iter_bytes():
+                corpo += parte
+                if len(corpo) > LIMITE_BYTES:
+                    raise ErroFerramenta("página grande demais.")
+            return url, corpo.decode(resposta.encoding or "utf-8", errors="replace")
+    raise ErroFerramenta("redirecionamentos demais.")
+
+
+# --- Registro --------------------------------------------------------------
+
+
+def criar_ferramentas(
+    cliente: httpx.Client, validar: Callable[[str], None] = validar_url
+) -> list[BaseTool]:
+    def json(url: str, **parametros):
+        resposta = cliente.get(url, params=parametros, headers=CABECALHOS)
+        resposta.raise_for_status()
+        return resposta.json()
+
+    @tool
+    @_segura
+    def calcular(expressao: str) -> str:
+        """Calcula uma expressão aritmética, por exemplo "(1200 * 0.15) + 80"."""
+        return str(avaliar_expressao(expressao))
+
+    @tool
+    @_segura
+    def pesquisar_wikipedia(consulta: str) -> str:
+        """Pesquisa artigos na Wikipédia em português e devolve títulos, resumos e links."""
+        dados = json(
+            "https://pt.wikipedia.org/w/api.php",
+            action="query",
+            list="search",
+            srsearch=consulta,
+            srlimit=5,
+            format="json",
+        )
+        achados = dados.get("query", {}).get("search", [])
+        if not achados:
+            return "Nenhum artigo encontrado."
+        linhas = []
+        for item in achados:
+            resumo = BeautifulSoup(item["snippet"], "html.parser").get_text()
+            link = f"https://pt.wikipedia.org/?curid={item['pageid']}"
+            linhas.append(f"- {item['title']}: {resumo} ({link})")
+        return "\n".join(linhas)
+
+    @tool
+    @_segura
+    def ler_pagina(url: str) -> str:
+        """Abre uma página pública da web e devolve o texto e os principais links."""
+        final, html = _baixar(cliente, url, validar)
+        sopa = BeautifulSoup(html, "html.parser")
+        for tag in sopa(["script", "style", "nav", "footer", "noscript"]):
+            tag.decompose()
+        titulo = sopa.title.get_text(strip=True) if sopa.title else final
+        texto = re.sub(r"\s*\n\s*", "\n", sopa.get_text("\n", strip=True))[:LIMITE_TEXTO]
+        links = []
+        for ancora in sopa.find_all("a", href=True):
+            destino = urljoin(final, ancora["href"])
+            if destino.startswith("http") and ancora.get_text(strip=True):
+                links.append(f"- {ancora.get_text(strip=True)[:80]}: {destino}")
+            if len(links) == 15:
+                break
+        return f"Título: {titulo}\nEndereço: {final}\n\n{texto}\n\nLinks:\n" + "\n".join(links)
+
+    @tool
+    @_segura
+    def consultar_cep(cep: str) -> str:
+        """Consulta o endereço de um CEP brasileiro."""
+        digitos = re.sub(r"\D", "", cep)
+        if len(digitos) != 8:
+            raise ErroFerramenta("o CEP precisa ter 8 dígitos.")
+        dados = json(f"https://viacep.com.br/ws/{digitos}/json/")
+        if dados.get("erro"):
+            raise ErroFerramenta("CEP não encontrado.")
+        campos = ("logradouro", "bairro", "localidade", "uf")
+        return ", ".join(dados[campo] for campo in campos if dados.get(campo))
+
+    @tool
+    @_segura
+    def converter_moeda(valor: float, origem: str, destino: str) -> str:
+        """Converte valores entre moedas (códigos ISO, como USD e BRL) com a cotação do dia."""
+        origem, destino = origem.upper().strip(), destino.upper().strip()
+        if origem == destino:
+            return f"{valor:.2f} {destino}"
+        dados = json("https://api.frankfurter.dev/v1/latest", base=origem, symbols=destino)
+        taxa = dados.get("rates", {}).get(destino)
+        if taxa is None:
+            raise ErroFerramenta("moeda não encontrada.")
+        return (
+            f"{valor:.2f} {origem} = {valor * taxa:.2f} {destino} "
+            f"(taxa {taxa}, referência de {dados['date']})"
+        )
+
+    @tool
+    @_segura
+    def previsao_tempo(cidade: str) -> str:
+        """Informa o tempo agora e a previsão de 3 dias para uma cidade."""
+        locais = json(
+            "https://geocoding-api.open-meteo.com/v1/search", name=cidade, count=1, language="pt"
+        ).get("results")
+        if not locais:
+            raise ErroFerramenta("cidade não encontrada.")
+        local = locais[0]
+        dados = json(
+            "https://api.open-meteo.com/v1/forecast",
+            latitude=local["latitude"],
+            longitude=local["longitude"],
+            current="temperature_2m",
+            daily="temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+            forecast_days=3,
+            timezone="auto",
+        )
+        diario = dados["daily"]
+        linhas = [
+            f"{local['name']}, {local.get('country', '')}: "
+            f"{dados['current']['temperature_2m']} °C agora"
+        ]
+        for dia, minima, maxima, chuva in zip(
+            diario["time"],
+            diario["temperature_2m_min"],
+            diario["temperature_2m_max"],
+            diario["precipitation_probability_max"],
+            strict=True,
+        ):
+            linhas.append(f"- {dia}: {minima} a {maxima} °C, chance de chuva {chuva}%")
+        return "\n".join(linhas)
+
+    return [
+        calcular,
+        pesquisar_wikipedia,
+        ler_pagina,
+        consultar_cep,
+        converter_moeda,
+        previsao_tempo,
+    ]
