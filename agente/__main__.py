@@ -1,10 +1,12 @@
-"""Uso: python -m agente "sua tarefa"   (sem argumento, abre uma conversa)."""
+"""Uso / usage: python -m agente [--idioma pt|en] ["tarefa / task"]"""
 
+import argparse
 import os
 import sys
 
 from dotenv import load_dotenv
 
+from .idiomas import IDIOMAS, traduzir
 from .nucleo import criar_agente, executar
 
 
@@ -20,19 +22,27 @@ def mostrar(agente, pergunta: str) -> None:
 
 def main() -> None:
     load_dotenv()
+    analisador = argparse.ArgumentParser(prog="agente", description=__doc__)
+    analisador.add_argument(
+        "--idioma", "--lang", choices=IDIOMAS, default=os.getenv("IDIOMA") or "pt"
+    )
+    analisador.add_argument("tarefa", nargs="*")
+    args = analisador.parse_args()
+    if args.idioma not in IDIOMAS:
+        analisador.error("IDIOMA: pt | en")
     if not os.getenv("OPENAI_API_KEY"):
-        sys.exit("Defina OPENAI_API_KEY no arquivo .env (veja .env.example).")
-    agente = criar_agente()
-    if len(sys.argv) > 1:
-        mostrar(agente, " ".join(sys.argv[1:]))
+        sys.exit(traduzir(args.idioma, "sem_chave"))
+    agente = criar_agente(idioma=args.idioma)
+    if args.tarefa:
+        mostrar(agente, " ".join(args.tarefa))
         return
-    print("Converse com o agente. Digite 'sair' para encerrar.")
+    print(traduzir(args.idioma, "boas_vindas"))
     while True:
         try:
-            pergunta = input("você> ").strip()
+            pergunta = input(traduzir(args.idioma, "voce")).strip()
         except (EOFError, KeyboardInterrupt):
             break
-        if pergunta.lower() == "sair":
+        if pergunta.lower() in ("sair", "exit"):
             break
         if pergunta:
             mostrar(agente, pergunta)

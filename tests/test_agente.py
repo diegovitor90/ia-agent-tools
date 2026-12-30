@@ -7,6 +7,7 @@ from langchain_core.messages import AIMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 
 from agente.ferramentas import ErroFerramenta, avaliar_expressao, criar_ferramentas, validar_url
+from agente.idiomas import TEXTOS
 from agente.nucleo import criar_agente, executar
 
 
@@ -38,6 +39,9 @@ def web(pedido: httpx.Request) -> httpx.Response:
         return httpx.Response(200, json={"date": "2026-01-02", "rates": {"BRL": 5.0}})
     if host == "viacep.com.br":
         return httpx.Response(200, json={"localidade": "São Luís", "uf": "MA", "bairro": ""})
+    if host == "en.wikipedia.org":
+        achado = {"title": "Brazil", "snippet": "<b>Country</b>", "pageid": 7}
+        return httpx.Response(200, json={"query": {"search": [achado]}})
     if caminho == "/redireciona":
         return httpx.Response(302, headers={"location": "http://interno.local/segredo"})
     if caminho == "/pdf":
@@ -50,7 +54,7 @@ def web(pedido: httpx.Request) -> httpx.Response:
 
 def validador_falso(url: str) -> None:
     if "interno.local" in url:
-        raise ErroFerramenta("endereço de rede interna bloqueado.")
+        raise ErroFerramenta("rede_interna")
 
 
 @pytest.fixture
@@ -148,3 +152,24 @@ def test_agente_lembra_da_conversa(cliente):
     list(executar(agente, "Meu nome é Ana"))
     list(executar(agente, "Qual é meu nome?"))
     assert any("Meu nome é Ana" in str(m.content) for m in modelo.vistas[1])
+
+
+def test_idiomas_tem_os_mesmos_textos():
+    assert TEXTOS["pt"].keys() == TEXTOS["en"].keys()
+
+
+def test_ferramentas_em_ingles(cliente):
+    f = {x.name: x for x in criar_ferramentas(cliente, validador_falso, "en")}
+    assert f["calcular"].invoke({"expressao": "1/0"}) == "ERROR: division by zero."
+    assert "https://en.wikipedia.org/?curid=7" in f["pesquisar_wikipedia"].invoke(
+        {"consulta": "Brazil"}
+    )
+    assert f["ler_pagina"].invoke({"url": "https://site.com/pdf"}).startswith("ERROR: unsupported")
+    texto = f["converter_moeda"].invoke({"valor": 1, "origem": "USD", "destino": "BRL"})
+    assert texto == "1.00 USD = 5.00 BRL (rate 5.0, as of 2026-01-02)"
+
+
+def test_agente_recebe_instrucoes_em_ingles(cliente):
+    modelo = ModeloRoteirizado(respostas=[AIMessage("Hi")])
+    list(executar(criar_agente(modelo, cliente, idioma="en"), "hello"))
+    assert "Answer in English" in modelo.vistas[0][0].content

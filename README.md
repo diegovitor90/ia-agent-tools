@@ -1,5 +1,7 @@
 # Agente de IA com ferramentas
 
+[English](README.en.md) · **Português**
+
 Agente autônomo que divide uma tarefa em etapas, navega na web, chama APIs públicas e usa os resultados para decidir o próximo passo. Feito com LangChain e OpenAI.
 
 ```mermaid
@@ -14,7 +16,7 @@ flowchart LR
 
 | Ferramenta | O que faz | Fonte |
 | --- | --- | --- |
-| `pesquisar_wikipedia` | Busca artigos em português | Wikipédia |
+| `pesquisar_wikipedia` | Busca artigos, em português ou inglês | Wikipédia |
 | `ler_pagina` | Abre uma página e extrai texto e links | Web pública |
 | `consultar_cep` | Endereço de um CEP | ViaCEP |
 | `converter_moeda` | Conversão com cotação do dia | Frankfurter |
@@ -34,7 +36,9 @@ cp .env.example .env    # coloque sua OPENAI_API_KEY
 python -m agente "Quanto são 250 dólares em reais, com 6% de taxa?"
 ```
 
-Sem argumento, `python -m agente` abre uma conversa com memória. O terminal mostra cada ferramenta chamada e o que ela devolveu.
+Para usar em inglês, acrescente `--idioma en` ou defina `IDIOMA=en` no `.env`. As respostas, as mensagens e a Wikipédia consultada mudam de idioma.
+
+Sem tarefa, `python -m agente` abre uma conversa com memória. O terminal mostra cada ferramenta chamada e o que ela devolveu.
 
 ## Decisões de projeto
 
