@@ -7,13 +7,16 @@ import operator
 import re
 import socket
 from collections.abc import Callable
+from typing import Annotated
 from urllib.parse import urljoin, urlsplit
 
 import httpx
 from bs4 import BeautifulSoup
 from langchain_core.tools import BaseTool, tool
+from langgraph.prebuilt import InjectedState
 
 from .idiomas import traduzir
+from .links import permitido
 
 LIMITE_BYTES = 2_000_000
 LIMITE_TEXTO = 6_000
@@ -182,8 +185,11 @@ def criar_ferramentas(
 
     @tool
     @segura
-    def ler_pagina(url: str) -> str:
-        """Abre uma página pública da web e devolve o texto e os principais links."""
+    def ler_pagina(url: str, state: Annotated[dict, InjectedState]) -> str:
+        """Abre um link enviado pela pessoa ou um artigo da Wikipédia e devolve texto e links."""
+        # O estado vem do LangGraph: o modelo não o vê nem consegue preenchê-lo.
+        if not permitido(url, state["messages"]):
+            raise ErroFerramenta("link_bloqueado")
         final, html = _baixar(cliente, url, validar)
         sopa = BeautifulSoup(html, "html.parser")
         for tag in sopa(["script", "style", "nav", "footer", "noscript"]):

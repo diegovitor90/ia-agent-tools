@@ -17,7 +17,7 @@ flowchart LR
 | Tool | What it does | Source |
 | --- | --- | --- |
 | `pesquisar_wikipedia` | Searches articles in Portuguese or English | Wikipedia |
-| `ler_pagina` | Opens a page and extracts text and links | Public web |
+| `ler_pagina` | Opens a link you sent, or a Wikipedia article, and extracts text and links | Public web |
 | `consultar_cep` | Address for a Brazilian postal code | ViaCEP |
 | `converter_moeda` | Currency conversion at the daily rate | Frankfurter |
 | `previsao_tempo` | Current weather and 3-day forecast | Open-Meteo |
@@ -53,6 +53,20 @@ pytest
 ```
 
 The tests need no internet and no key: the web is simulated and the model follows a script. They check how tools are chained, not the quality of the real model's answers.
+
+## Security
+
+**Protected**
+
+- **Leaks through links:** the agent only opens links sent by the person or Wikipedia articles. If a malicious page tells it to open `bad-site.com/?data=...`, the code blocks it, even if the model obeys.
+- **Internal network:** local addresses are refused, including after a redirect.
+- **Few powers:** no tool runs code, writes files, buys anything or sends messages.
+- **Libraries:** every week GitHub checks for known flaws and opens an issue if it finds any.
+
+**Remaining risk**
+
+- **Prompt injection:** a page can still influence the text of the answer. Check before clicking links the agent shows.
+- **Services used:** whatever the model writes in a lookup reaches Wikipedia, ViaCEP, Frankfurter or Open-Meteo. The conversation goes to OpenAI.
 
 ## Limitations
 
